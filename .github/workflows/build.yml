@@ -1,0 +1,273 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project files
+        run: |
+          mkdir -p app/src/main/java/com/eq/widget app/src/main/res/layout app/src/main/res/xml
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Eq"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.0" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.eq.widget"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.eq.widget"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <application android:label="Эквалайзер"
+                  android:icon="@android:drawable/ic_media_play"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".EqService" android:exported="false"
+                      android:foregroundServiceType="microphone"/>
+                  <receiver android:name=".EqWidget" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/eq_info"/>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/eq_info.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp"
+              android:minHeight="110dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen"/>
+          EOF
+          cat > app/src/main/res/layout/widget.xml <<'EOF'
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#000000">
+              <ImageView android:id="@+id/img"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:scaleType="fitXY"/>
+          </FrameLayout>
+          EOF
+          cat > app/src/main/java/com/eq/widget/EqWidget.kt <<'EOF'
+          package com.eq.widget
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+
+          class EqWidget : AppWidgetProvider() {
+              companion object {
+                  @Volatile var theme = 0
+                  val THEMES = arrayOf(
+                      floatArrayOf(240f, 0f), floatArrayOf(55f, 0f), floatArrayOf(260f, 170f),
+                      floatArrayOf(300f, 170f), floatArrayOf(150f, 60f), floatArrayOf(270f, 335f)
+                  )
+              }
+
+              override fun onUpdate(c: Context, m: AppWidgetManager, ids: IntArray) {
+                  val pi = PendingIntent.getBroadcast(
+                      c, 0, Intent(c, EqWidget::class.java).setAction("THEME"),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+                  val rv = RemoteViews(c.packageName, R.layout.widget)
+                  rv.setOnClickPendingIntent(R.id.img, pi)
+                  m.updateAppWidget(ids, rv)
+              }
+
+              override fun onReceive(c: Context, i: Intent) {
+                  if (i.action == "THEME") theme = (theme + 1) % THEMES.size
+                  else super.onReceive(c, i)
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/eq/widget/MainActivity.kt <<'EOF'
+          package com.eq.widget
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Build
+          import android.os.Bundle
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val t = TextView(this)
+                  t.text = "Эквалайзер запущен.\n\nДобавьте виджет: долгий тап по рабочему столу → Виджеты → Эквалайзер.\n\nТап по виджету меняет цвет. Включите музыку на динамиках."
+                  t.setPadding(48, 96, 48, 48)
+                  t.textSize = 18f
+                  setContentView(t)
+                  val p = if (Build.VERSION.SDK_INT >= 33)
+                      arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+                  else arrayOf(Manifest.permission.RECORD_AUDIO)
+                  requestPermissions(p, 1)
+              }
+
+              override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                      startForegroundService(Intent(this, EqService::class.java))
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/eq/widget/EqService.kt <<'EOF'
+          package com.eq.widget
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.appwidget.AppWidgetManager
+          import android.content.ComponentName
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.media.AudioFormat
+          import android.media.AudioRecord
+          import android.media.MediaRecorder
+          import android.os.IBinder
+          import android.widget.RemoteViews
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.log10
+          import kotlin.math.max
+          import kotlin.math.pow
+          import kotlin.math.roundToInt
+          import kotlin.math.sqrt
+
+          class EqService : Service() {
+              @Volatile private var running = false
+
+              override fun onBind(i: Intent?): IBinder? = null
+
+              override fun onStartCommand(i: Intent?, f: Int, s: Int): Int {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(NotificationChannel("eq", "Эквалайзер", NotificationManager.IMPORTANCE_LOW))
+                  val n = Notification.Builder(this, "eq")
+                      .setContentTitle("Эквалайзер работает")
+                      .setSmallIcon(android.R.drawable.ic_media_play).build()
+                  startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                  if (!running) { running = true; Thread { loop() }.start() }
+                  return START_STICKY
+              }
+
+              override fun onDestroy() { running = false }
+
+              private fun loop() {
+                  val sr = 22050; val n = 1024; val bands = 16; val seg = 12
+                  val w = 360; val h = 180
+                  val min = AudioRecord.getMinBufferSize(sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                  val rec = AudioRecord(MediaRecorder.AudioSource.MIC, sr, AudioFormat.CHANNEL_IN_MONO,
+                      AudioFormat.ENCODING_PCM_16BIT, max(min, n * 4))
+                  rec.startRecording()
+                  val buf = ShortArray(n)
+                  val coef = DoubleArray(bands) {
+                      2 * cos(2 * PI * 60.0 * (8000.0 / 60.0).pow(it / (bands - 1.0)) / sr)
+                  }
+                  val lv = FloatArray(bands)
+                  val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val cv = Canvas(bmp)
+                  val p = Paint()
+                  val mgr = AppWidgetManager.getInstance(this)
+                  var last = 0L
+                  while (running) {
+                      if (rec.read(buf, 0, n) <= 0) continue
+                      for (b in 0 until bands) {
+                          var s1 = 0.0; var s2 = 0.0
+                          for (x in buf) { val s0 = x / 32768.0 + coef[b] * s1 - s2; s2 = s1; s1 = s0 }
+                          val mag = sqrt(max(0.0, s1 * s1 + s2 * s2 - coef[b] * s1 * s2)) / n
+                          val db = 20 * log10(mag * 2 + 1e-9)
+                          val v = ((db + 75) / 55).coerceIn(0.0, 1.0).toFloat()
+                          lv[b] += (v - lv[b]) * (if (v > lv[b]) 0.6f else 0.2f)
+                      }
+                      val now = System.currentTimeMillis()
+                      if (now - last < 90) continue
+                      last = now
+                      cv.drawColor(Color.BLACK)
+                      val th = EqWidget.THEMES[EqWidget.theme % EqWidget.THEMES.size]
+                      val gw = w.toFloat() / bands; val sh = h.toFloat() / seg
+                      for (b in 0 until bands) {
+                          val on = (lv[b] * seg).roundToInt()
+                          for (s in 0 until seg) {
+                              val hue = ((th[0] + (th[1] - th[0]) * s / (seg - 1f)) % 360f + 360f) % 360f
+                              p.color = Color.HSVToColor(if (s < on) 255 else 40, floatArrayOf(hue, 1f, 1f))
+                              cv.drawRect(b * gw + 2, h - (s + 1) * sh + 2, (b + 1) * gw - 2, h - s * sh - 2, p)
+                          }
+                      }
+                      val ids = mgr.getAppWidgetIds(ComponentName(this, EqWidget::class.java))
+                      if (ids.isNotEmpty()) {
+                          val rv = RemoteViews(packageName, R.layout.widget)
+                          rv.setImageViewBitmap(R.id.img, bmp)
+                          mgr.partiallyUpdateAppWidget(ids, rv)
+                      }
+                  }
+                  rec.stop(); rec.release()
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk \
+            --title "Эквалайзер ${{ github.run_number }}" --notes "APK для установки"
